@@ -607,7 +607,7 @@ async getAnalisisCompletoIngresos(
     try {
       if (token && userUid) {
         this.logger.log(`[SalesAPI] Consultando CFDIs timbrados para uid: ${userUid}`);
-        cfdisSales = await this.salesApiService.getCfdisTimbrados(userUid, token, {
+        cfdisSales = await this.salesApiService.getCfdisTimbrados(userUid, token, { rfcEmisor: rfcUsuario,
           fechaInicio,
           fechaFin,
         });
@@ -1776,7 +1776,7 @@ async buscarCfdisIngresos(
     let cfdisSales: any[] = [];
     try {
       if (token && userUid) {
-        const salesCfdis = await this.salesApiService.getCfdisTimbrados(userUid, token, {
+        const salesCfdis = await this.salesApiService.getCfdisTimbrados(userUid, token, { rfcEmisor: rfcUsuario,
           fechaInicio: filtros.fechaInicio,
           fechaFin: filtros.fechaFin,
           query: filtros.query,

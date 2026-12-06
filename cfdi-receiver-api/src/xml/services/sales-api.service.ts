@@ -68,7 +68,7 @@ export class SalesApiService {
       iva_retenido: 0,
       isr_retenido: 0,
       ieps_retenido: 0,
-      tipo_comprobante: cfdi.tipo_cfdi || 'I',
+      tipo_comprobante: this.tipoComprobante(cfdi),
       estado_procesamiento: cfdi.status === 'timbrado' ? 'TIMBRADO' :
                             cfdi.status === 'cancelado' ? 'CANCELADO' : cfdi.status?.toUpperCase() || 'TIMBRADO',
       conceptos_detalle: [],
@@ -79,7 +79,51 @@ export class SalesApiService {
   }
 
   /**
-   * Obtiene todos los CFDIs timbrados de un usuario desde sales-api
+   * Tipo de comprobante (I, E, P, N, T) de un CFDI de sales-api.
+   * Si no viene tipo_cfdi se lee del XML; solo sin ambos se asume ingreso.
+   */
+  private tipoComprobante(c: any): string {
+    const t = String(c?.tipo_cfdi || '').trim().toUpperCase();
+    if (t) {
+      if (t === 'I' || t === 'INGRESO') return 'I';
+      if (t === 'E' || t === 'EGRESO') return 'E';
+      if (t === 'P' || t === 'PAGO') return 'P';
+      if (t === 'N' || t === 'NOMINA' || t === 'NÓMINA') return 'N';
+      if (t === 'T' || t === 'TRASLADO') return 'T';
+      return t.charAt(0);
+    }
+    const m = typeof c?.xml === 'string' ? c.xml.match(/TipoDeComprobante="([A-Z])"/) : null;
+    return m ? m[1] : 'I';
+  }
+
+  /**
+   * Día del CFDI (YYYY-MM-DD) con la misma regla que xmls_financieros: la fecha de
+   * emisión del XML (hora local, sin zona). Si no hay XML, la fecha de timbrado o de
+   * creación convertida a hora de México.
+   */
+  private fechaLocalCfdi(c: any): string {
+    const m = typeof c?.xml === 'string'
+      ? c.xml.match(/<[A-Za-z0-9_]*:?Comprobante\s[^>]*?\sFecha="(\d{4}-\d{2}-\d{2})/)
+      : null;
+    if (m) return m[1];
+
+    const raw = c?.fechaTimbrado || c?.createdAt;
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return String(raw).slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Mexico_City',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(d);
+  }
+
+  /**
+   * Obtiene las facturas de ingreso vigentes de un usuario desde sales-api.
+   * Debe aplicar los mismos criterios que getCfdisIngreso (xmls_financieros) para que
+   * la mezcla no infle los totales: sin canceladas, solo tipo I, con UUID, del RFC
+   * emisor de la cuenta y con fecha de emisión dentro del periodo (días completos).
    */
   async getCfdisTimbrados(userUid: string, token: string, filtros?: {
     fechaInicio?: string;
@@ -87,6 +131,7 @@ export class SalesApiService {
     query?: string;
     offset?: number;
     limit?: number;
+    rfcEmisor?: string;
   }): Promise<CfdiFromSales[]> {
     try {
       const response = await firstValueFrom(
@@ -103,24 +148,29 @@ export class SalesApiService {
 
       let cfdis: any[] = Array.isArray(response.data) ? response.data : (response.data?.cfdis || []);
       this.logger.log(`[SalesAPI] Total recibidos: ${cfdis.length}`);
-      if (cfdis.length > 0) {
-        this.logger.log(`[SalesAPI] Muestra: status=${cfdis[0].status}, tipo_cfdi=${cfdis[0].tipo_cfdi}, uuid=${cfdis[0].uuid}`);
-      }
-      // Solo ingresos timbrados o cancelados
-      cfdis = cfdis.filter(c =>
-        (c.status === 'timbrado' || c.status === 'cancelado' || c.status === 'vigente') &&
-        (c.tipo_cfdi === 'I' || c.tipo_cfdi === 'ingreso' || c.tipo_cfdi === 'Ingreso' || !c.tipo_cfdi)
-      );
-      this.logger.log(`[SalesAPI] Tras filtro tipo/status: ${cfdis.length}`);
 
-      // Filtrar por fecha si aplica
+      // Solo facturas de ingreso vigentes con UUID (canceladas, nóminas y pagos no son ingresos)
+      cfdis = cfdis.filter(c =>
+        (c.status === 'timbrado' || c.status === 'vigente') &&
+        !!c.uuid &&
+        this.tipoComprobante(c) === 'I'
+      );
+
+      // Solo las emitidas por el RFC de la cuenta
+      if (filtros?.rfcEmisor) {
+        const rfc = filtros.rfcEmisor.trim().toUpperCase();
+        cfdis = cfdis.filter(c => !c.emisor_rfc || String(c.emisor_rfc).trim().toUpperCase() === rfc);
+      }
+
+      // Periodo por día de emisión, inclusivo en ambos extremos (fechaInicio/fechaFin = YYYY-MM-DD)
       if (filtros?.fechaInicio || filtros?.fechaFin) {
-        const inicio = filtros.fechaInicio ? new Date(filtros.fechaInicio) : null;
-        const fin = filtros.fechaFin ? new Date(filtros.fechaFin) : null;
+        const inicio = (filtros.fechaInicio || '').slice(0, 10);
+        const fin = (filtros.fechaFin || '').slice(0, 10);
         cfdis = cfdis.filter(c => {
-          const fecha = new Date(c.fechaTimbrado || c.createdAt);
-          if (inicio && fecha < inicio) return false;
-          if (fin && fecha > fin) return false;
+          const dia = this.fechaLocalCfdi(c);
+          if (!dia) return false;
+          if (inicio && dia < inicio) return false;
+          if (fin && dia > fin) return false;
           return true;
         });
       }
@@ -136,6 +186,11 @@ export class SalesApiService {
           (c.serie || '').toLowerCase().includes(q)
         );
       }
+
+      this.logger.log(
+        `[SalesAPI] Incluidos ${cfdis.length}: ` +
+        cfdis.map(c => `${c.serie || ''}${c.folio || ''} ${this.fechaLocalCfdi(c)} $${c.total} ${c.uuid}`).join(' | ')
+      );
 
       return cfdis.map(c => this.mapCfdiToFinanciero(c));
     } catch (error) {
