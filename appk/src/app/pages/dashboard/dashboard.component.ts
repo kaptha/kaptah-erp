@@ -344,6 +344,15 @@ export class DashboardComponent implements OnInit, OnDestroy {
   // ACCIONES
   // ==========================================
 
+  // Preparar para IA (usa el mismo periodo del dashboard)
+  resumenIaAbierto = false;
+
+  abrirResumenIa(): void {
+    if (this.fechaInicio && this.fechaFin) {
+      this.resumenIaAbierto = true;
+    }
+  }
+
   async onRefresh() {
     await this.loadDashboard(true);
   }

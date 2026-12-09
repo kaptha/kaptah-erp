@@ -1,3 +1,4 @@
+import { ResumenIaComponent } from './resumen-ia/resumen-ia.component';
 import { MatPaginatorModule } from '@angular/material/paginator';
 import { MatDatepickerModule } from '@angular/material/datepicker';
 import { NgModule, CUSTOM_ELEMENTS_SCHEMA, NO_ERRORS_SCHEMA } from '@angular/core';
@@ -52,6 +53,7 @@ import { PdfViewerModule } from 'ng2-pdf-viewer';
     PagesComponent
   ],
   imports: [
+    ResumenIaComponent,
     MatPaginatorModule,
     MatDatepickerModule,
     CommonModule,

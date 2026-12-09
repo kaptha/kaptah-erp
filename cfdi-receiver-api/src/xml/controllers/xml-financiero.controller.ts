@@ -444,6 +444,30 @@ async busquedaAvanzadaIngresos(
   }
 }
 /**
+ * Resumen del periodo para el boton "Preparar para IA" (dashboard, ingresos y egresos)
+ */
+@Get('analisis/resumen-ia')
+async getResumenIa(
+  @Query('fechaInicio') fechaInicio: string,
+  @Query('fechaFin') fechaFin: string,
+  @Req() req?: any
+) {
+  const rfcUsuario = this.rfcCuenta(req);
+
+  if (!rfcUsuario) {
+    throw new Error('RFC de usuario no encontrado en el token');
+  }
+
+  const formato = /^\d{4}-\d{2}-\d{2}$/;
+  if (!formato.test(fechaInicio || '') || !formato.test(fechaFin || '')) {
+    throw new Error('fechaInicio y fechaFin son obligatorias (YYYY-MM-DD)');
+  }
+
+  const resumen = await this.xmlFinancieroService.getResumenIa(this.cuenta(req), rfcUsuario, fechaInicio, fechaFin);
+  return { success: true, resumen };
+}
+
+/**
  * Lista paginada de CFDIs de EGRESO del periodo (tab CFDIs de Egresos)
  */
 @Get('cfdis/egresos/periodo')

@@ -1,3 +1,4 @@
+import { ResumenIaComponent } from '../resumen-ia/resumen-ia.component';
 import { NgModule, CUSTOM_ELEMENTS_SCHEMA, NO_ERRORS_SCHEMA } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
@@ -20,6 +21,7 @@ import { DashboardComponent } from './dashboard.component';
     DashboardComponent
   ],
   imports: [
+    ResumenIaComponent,
     CommonModule,
     RouterModule,
     FormsModule,

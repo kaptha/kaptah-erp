@@ -647,6 +647,21 @@ export class CfdiApiService {
       catchError(this.handleError)
     );
   }
+  /**
+   * Resumen del periodo para el botón "Preparar para IA" (dashboard, ingresos y egresos).
+   */
+  getResumenIa(fechaInicio: string, fechaFin: string): Observable<any> {
+    return this.http.get<any>(
+      `${this.baseUrl}/analisis/resumen-ia`,
+      {
+        params: this.buildHttpParams({ fechaInicio, fechaFin }),
+        headers: this.getHeaders()
+      }
+    ).pipe(
+      catchError(this.handleError)
+    );
+  }
+
   getAnalisisCompletoEgresos(fechaInicio: string, fechaFin: string): Observable<any> {
     const userRfc = this.getCurrentUserRfc();
 

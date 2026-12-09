@@ -16,6 +16,10 @@
         <mat-datepicker-toggle matIconSuffix [for]="pickerPeriodo"></mat-datepicker-toggle>
         <mat-date-range-picker #pickerPeriodo [touchUi]="esMovil"></mat-date-range-picker>
       </mat-form-field>
+      <button mat-stroked-button color="primary" type="button" (click)="abrirResumenIa()">
+        <mat-icon>auto_awesome</mat-icon>
+        Preparar para IA
+      </button>
       <button mat-icon-button (click)="onRefresh()" matTooltip="Actualizar datos">
         <mat-icon>refresh</mat-icon>
       </button>
@@ -122,3 +126,12 @@
   </div>
 
 </div>
+
+<!-- PREPARAR PARA IA -->
+<app-resumen-ia
+  *ngIf="resumenIaAbierto"
+  [alcance]="'todo'"
+  [fechaInicio]="fechaInicio"
+  [fechaFin]="fechaFin"
+  (cerrar)="resumenIaAbierto = false">
+</app-resumen-ia>

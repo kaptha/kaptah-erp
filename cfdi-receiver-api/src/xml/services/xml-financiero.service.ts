@@ -1449,6 +1449,255 @@ private async obtenerProveedoresNuevos(
  * ✅ BUSCA POR RFC DEL RECEPTOR (como patrón)
  */
 /**
+ * Resumen del periodo para el boton "Preparar para IA" (dashboard, ingresos y egresos).
+ * Agrupa por direccion (emitido/recibido) y tipo de comprobante, sin sumar tipos entre si,
+ * y calcula lo cobrado/pagado (PUE + complementos), los PPD con saldo, principales
+ * contrapartes y alertas. Importes en MXN (los CFDI en otra moneda se convierten con TipoCambio).
+ */
+async getResumenIa(usuarioId: string, rfcUsuario: string, fechaInicio: string, fechaFin: string): Promise<any> {
+  const rfc = String(rfcUsuario || '').trim().toUpperCase();
+  const num = (v: any): number => Number(v) || 0;
+  const r2 = (n: number): number => Math.round(n * 100) / 100;
+  const tc = (c: any): number => {
+    const moneda = String(c?.moneda || 'MXN').toUpperCase();
+    return moneda === 'MXN' || moneda === 'XXX' ? 1 : (num(c?.tipo_cambio) || 1);
+  };
+  const sinIva = (c: any): number => (num(c.sub_total) - num(c.descuento)) * tc(c);
+
+  const filas: any[] = await this.xmlFinancieroRepository.query(
+    `SELECT folio_fiscal, serie, folio, to_char(fecha, 'YYYY-MM-DD') AS dia, tipo_comprobante,
+            metodo_pago, forma_pago, uso_cfdi, rfc_emisor, nombre_emisor, regimen_fiscal_emisor,
+            rfc_receptor, nombre_receptor, sub_total, descuento, iva_trasladado, iva_retenido,
+            isr_retenido, ieps_retenido, traslados_locales, retenciones_locales, total,
+            estado_procesamiento, moneda, tipo_cambio
+       FROM xmls_financieros
+      WHERE usuario_id = $1
+        AND (upper(rfc_emisor) = $2 OR upper(rfc_receptor) = $2)
+        AND fecha >= $3::date AND fecha < $4::date + 1
+      ORDER BY fecha`,
+    [usuarioId, rfc, fechaInicio, fechaFin]
+  );
+
+  const esEmitido = (c: any): boolean => String(c.rfc_emisor || '').trim().toUpperCase() === rfc;
+  const esCancelado = (c: any): boolean => String(c.estado_procesamiento || '').toUpperCase() === 'CANCELADO';
+
+  // ---------- Grupos por direccion y tipo ----------
+  const grupos = new Map<string, any>();
+  const cancelados = { emitidos: 0, recibidos: 0 };
+  let nombre = '';
+  const regimenes = new Set<string>();
+
+  for (const c of filas) {
+    const dir = esEmitido(c) ? 'emitido' : 'recibido';
+    if (!nombre) {
+      nombre = (dir === 'emitido' ? c.nombre_emisor : c.nombre_receptor) || '';
+    }
+    if (esCancelado(c)) {
+      cancelados[dir === 'emitido' ? 'emitidos' : 'recibidos']++;
+      continue;
+    }
+    if (dir === 'emitido' && c.regimen_fiscal_emisor) {
+      regimenes.add(String(c.regimen_fiscal_emisor));
+    }
+    const tipo = String(c.tipo_comprobante || '?').toUpperCase();
+    const k = `${dir}|${tipo}`;
+    if (!grupos.has(k)) {
+      grupos.set(k, {
+        direccion: dir, tipo, cantidad: 0, subtotal: 0, descuento: 0, ivaTrasladado: 0,
+        ivaRetenido: 0, isrRetenido: 0, iepsRetenido: 0, trasladosLocales: 0, retencionesLocales: 0, total: 0
+      });
+    }
+    const g = grupos.get(k);
+    const f = tc(c);
+    g.cantidad++;
+    g.subtotal += num(c.sub_total) * f;
+    g.descuento += num(c.descuento) * f;
+    g.ivaTrasladado += num(c.iva_trasladado) * f;
+    g.ivaRetenido += num(c.iva_retenido) * f;
+    g.isrRetenido += num(c.isr_retenido) * f;
+    g.iepsRetenido += num(c.ieps_retenido) * f;
+    g.trasladosLocales += num(c.traslados_locales) * f;
+    g.retencionesLocales += num(c.retenciones_locales) * f;
+    g.total += num(c.total) * f;
+  }
+
+  const vigentes = filas.filter((c) => !esCancelado(c));
+  const facturas = (dir: 'emitido' | 'recibido') =>
+    vigentes.filter((c) => String(c.tipo_comprobante).toUpperCase() === 'I' && (dir === 'emitido') === esEmitido(c));
+
+  // ---------- Complementos de pago (desde el inicio del periodo; FechaPago define el mes) ----------
+  const pagos: any[] = await this.xmlFinancieroRepository.query(
+    `SELECT f.rfc_emisor, r.xml_completo
+       FROM xmls_financieros f
+       JOIN xmls_recibidos r ON r.id = f.xml_recibido_id
+      WHERE f.usuario_id = $1
+        AND f.tipo_comprobante = 'P'
+        AND (upper(f.rfc_emisor) = $2 OR upper(f.rfc_receptor) = $2)
+        AND f.fecha >= $3::date
+        AND COALESCE(f.estado_procesamiento, '') <> 'CANCELADO'`,
+    [usuarioId, rfc, fechaInicio]
+  );
+
+  const doctos: { dir: 'emitido' | 'recibido'; fechaPago: string; id: string; importe: number }[] = [];
+  for (const p of pagos) {
+    const dir = String(p.rfc_emisor || '').trim().toUpperCase() === rfc ? 'emitido' : 'recibido';
+    for (const d of this.extraerDoctosPago(p.xml_completo)) {
+      doctos.push({ dir, fechaPago: d.fechaPago, id: d.idDocumento, importe: d.impPagado });
+    }
+  }
+
+  const ids = Array.from(new Set(doctos.map((d) => d.id).filter((id) => !!id)));
+  const relacionadas: any[] = ids.length
+    ? await this.xmlFinancieroRepository.query(
+        `SELECT upper(folio_fiscal) AS id, sub_total, descuento, total, moneda, tipo_cambio
+           FROM xmls_financieros
+          WHERE usuario_id = $1 AND upper(folio_fiscal) = ANY($2::text[])`,
+        [usuarioId, ids]
+      )
+    : [];
+  const porId = new Map<string, any>(relacionadas.map((x) => [x.id, x]));
+
+  // ---------- Flujo: cobrado / pagado sin IVA en el periodo ----------
+  const flujo = (dir: 'emitido' | 'recibido') => {
+    const pue = facturas(dir).filter((c) => c.metodo_pago === 'PUE');
+    let complementos = 0;
+    let sinFacturaCantidad = 0;
+    let sinFacturaImporte = 0;
+    let cantidadDoctos = 0;
+    for (const d of doctos) {
+      if (d.dir !== dir || !d.fechaPago || d.fechaPago < fechaInicio || d.fechaPago > fechaFin) continue;
+      cantidadDoctos++;
+      const inv = porId.get(d.id);
+      if (!inv) {
+        sinFacturaCantidad++;
+        sinFacturaImporte += d.importe;
+        continue;
+      }
+      const total = num(inv.total);
+      complementos += total > 0 ? (d.importe * (num(inv.sub_total) - num(inv.descuento))) / total * tc(inv) : 0;
+    }
+    const puesSinIva = pue.reduce((s, c) => s + sinIva(c), 0);
+    return {
+      pueCantidad: pue.length,
+      pueSinIva: r2(puesSinIva),
+      complementosCantidad: cantidadDoctos,
+      complementosSinIva: r2(complementos),
+      totalSinIva: r2(puesSinIva + complementos),
+      complementosSinFactura: { cantidad: sinFacturaCantidad, importe: r2(sinFacturaImporte) }
+    };
+  };
+
+  // ---------- PPD del periodo con saldo ----------
+  const ppd = (dir: 'emitido' | 'recibido') => {
+    const docs = facturas(dir)
+      .filter((c) => c.metodo_pago === 'PPD')
+      .map((c) => {
+        const id = String(c.folio_fiscal || '').toUpperCase();
+        const pagado = doctos.filter((d) => d.dir === dir && d.id === id).reduce((s, d) => s + d.importe, 0);
+        const total = num(c.total);
+        return {
+          fecha: c.dia,
+          serie: c.serie || '',
+          folio: c.folio || '',
+          uuid: c.folio_fiscal,
+          rfc: dir === 'emitido' ? c.rfc_receptor : c.rfc_emisor,
+          nombre: dir === 'emitido' ? c.nombre_receptor : c.nombre_emisor,
+          total: r2(total * tc(c)),
+          pagado: r2(pagado * tc(c)),
+          saldo: r2(Math.max(total - pagado, 0) * tc(c))
+        };
+      })
+      .filter((d) => d.saldo > 0.01)
+      .sort((a, b) => b.saldo - a.saldo);
+    return { cantidad: docs.length, saldo: r2(docs.reduce((s, d) => s + d.saldo, 0)), documentos: docs.slice(0, 15) };
+  };
+
+  // ---------- Principales contrapartes ----------
+  const principales = (dir: 'emitido' | 'recibido') => {
+    const mapa = new Map<string, any>();
+    for (const c of facturas(dir)) {
+      const r = String((dir === 'emitido' ? c.rfc_receptor : c.rfc_emisor) || '').toUpperCase();
+      const n = (dir === 'emitido' ? c.nombre_receptor : c.nombre_emisor) || '';
+      if (!mapa.has(r)) mapa.set(r, { rfc: r, nombre: n, cantidad: 0, subtotal: 0, total: 0 });
+      const x = mapa.get(r);
+      x.cantidad++;
+      x.subtotal += sinIva(c);
+      x.total += num(c.total) * tc(c);
+    }
+    return Array.from(mapa.values())
+      .map((x) => ({ ...x, subtotal: r2(x.subtotal), total: r2(x.total) }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 5);
+  };
+
+  // ---------- Alertas de gastos ----------
+  const alertas: any[] = [];
+  for (const c of facturas('recibido')) {
+    const base = {
+      fecha: c.dia, serie: c.serie || '', folio: c.folio || '', uuid: c.folio_fiscal,
+      rfc: c.rfc_emisor, nombre: c.nombre_emisor, total: r2(num(c.total) * tc(c))
+    };
+    if (c.forma_pago === '01' && num(c.total) * tc(c) > 2000) alertas.push({ tipo: 'efectivo', ...base });
+    if (String(c.uso_cfdi || '').toUpperCase() === 'S01') alertas.push({ tipo: 's01', ...base });
+  }
+
+  const orden = ['I', 'E', 'N', 'P', 'T'];
+  const listaGrupos = Array.from(grupos.values())
+    .map((g) => {
+      const out: any = { ...g };
+      for (const k of Object.keys(out)) {
+        if (typeof out[k] === 'number' && k !== 'cantidad') out[k] = r2(out[k]);
+      }
+      return out;
+    })
+    .sort((a, b) => {
+      if (a.direccion !== b.direccion) return a.direccion === 'emitido' ? -1 : 1;
+      const pos = (t: string) => (orden.indexOf(t) < 0 ? 99 : orden.indexOf(t));
+      return pos(a.tipo) - pos(b.tipo);
+    });
+
+  return {
+    periodo: { fechaInicio, fechaFin },
+    contribuyente: { rfc, nombre, regimenes: Array.from(regimenes) },
+    grupos: listaGrupos,
+    cancelados,
+    cobrado: flujo('emitido'),
+    pagado: flujo('recibido'),
+    ppdPorCobrar: ppd('emitido'),
+    ppdPorPagar: ppd('recibido'),
+    principalesClientes: principales('emitido'),
+    principalesProveedores: principales('recibido'),
+    alertas: alertas.slice(0, 20)
+  };
+}
+
+/**
+ * DoctoRelacionado de cada nodo Pago (pagos 1.0 y 2.0): fecha de pago, UUID e importe pagado.
+ */
+private extraerDoctosPago(xml: string): { fechaPago: string; idDocumento: string; impPagado: number }[] {
+  const res: { fechaPago: string; idDocumento: string; impPagado: number }[] = [];
+  const rxPago = /<([A-Za-z0-9_]+:)?Pago\s([^>]*)>([\s\S]*?)<\/([A-Za-z0-9_]+:)?Pago>/g;
+  let m: RegExpExecArray | null;
+  while ((m = rxPago.exec(xml || '')) !== null) {
+    const attrs = m[2];
+    const cuerpo = m[3];
+    const fechaPago = (attrs.match(/FechaPago="(\d{4}-\d{2}-\d{2})/) || [])[1] || '';
+    const monto = Number((attrs.match(/\sMonto="([0-9.]+)"/) || [])[1]) || 0;
+    const tags = cuerpo.match(/<([A-Za-z0-9_]+:)?DoctoRelacionado\s[^>]*>/g) || [];
+    for (const t of tags) {
+      const id = ((t.match(/IdDocumento="([^"]+)"/) || [])[1] || '').trim().toUpperCase();
+      const imp = (t.match(/ImpPagado="([0-9.]+)"/) || [])[1];
+      res.push({
+        fechaPago,
+        idDocumento: id,
+        impPagado: imp !== undefined ? Number(imp) || 0 : tags.length === 1 ? monto : 0
+      });
+    }
+  }
+  return res;
+}
+
+/**
  * Lista paginada de CFDI de egreso del periodo para el tab "CFDIs" de Egresos.
  * Usa los mismos criterios que getCfdisEgreso (el análisis), para que cuadre con los KPIs:
  * facturas y notas de crédito recibidas (I, E) + nóminas pagadas como patrón (N), sin cancelados.

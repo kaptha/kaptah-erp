@@ -720,6 +720,24 @@ export class EgresosComponent implements OnInit, OnDestroy {
   // =========================================================
   // EXPORT
   // =========================================================
+  // =========================================================
+  // PREPARAR PARA IA
+  // =========================================================
+  resumenIaAbierto = false;
+  resumenIaInicio = '';
+  resumenIaFin = '';
+
+  abrirResumenIa(): void {
+    const inicio = this.fechaInicioControl.value;
+    const fin = this.fechaFinControl.value;
+    if (!inicio || !fin) {
+      return;
+    }
+    this.resumenIaInicio = this.toInputDate(inicio);
+    this.resumenIaFin = this.toInputDate(fin);
+    this.resumenIaAbierto = true;
+  }
+
   exportToExcel(): void {
     console.log('📊 Exportación de egresos a Excel en desarrollo');
     alert('Funcionalidad de exportación en desarrollo');

@@ -23,6 +23,10 @@
         Actualizar
       </button>
 
+      <button mat-stroked-button color="primary" type="button" (click)="abrirResumenIa()">
+        <mat-icon>auto_awesome</mat-icon>
+        Preparar para IA
+      </button>
       <button mat-raised-button color="accent" (click)="exportToExcel()">
         <mat-icon>download</mat-icon>
         Exportar Excel
@@ -1166,3 +1170,12 @@
   </div>
 
 </div>
+
+<!-- PREPARAR PARA IA -->
+<app-resumen-ia
+  *ngIf="resumenIaAbierto"
+  [alcance]="'ingresos'"
+  [fechaInicio]="resumenIaInicio"
+  [fechaFin]="resumenIaFin"
+  (cerrar)="resumenIaAbierto = false">
+</app-resumen-ia>
